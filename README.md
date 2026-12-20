@@ -1,33 +1,55 @@
-# web-bookmarker
+# Web Bookmarker & Search Launcher
 
-#### very simple script to manage web bookmarks 
+Un lanzador minimalista de marcadores web y busquedas escrito en **POSIX `sh` puro** (`#!/bin/sh`), sin dependencias pesadas y orientado al uso rapido por teclado mediante `dmenu` (o `rofi`/`wofi`/`fuzzel`) y `fzf`.
 
 ##
 <p align="center">
 <img src="./assets/hola.gif" alt="sample" width="100%">>
 </p>
 
-### dependencies
-- dmenu (fzf will give you a better formatting but It feels more natural from this little gui menu)
-- fzf (for delete the entries in the url file)
-- A web bowser of your choice
+## Caracteristicas
 
-### Installation
-sudo make install
+- **Arranque instantaneo (~2 ms):** Procesamiento en un solo paso con `awk` y expansiones nativas de shell.
+- **Almacenamiento TSV limpio:** Guarda `titulo\turl` en texto plano (`~/.local/share/webbookmarker/webbookmarks.tsv`), respetando barras verticales (`|`) en los titulos.
+- **Bangs de busqueda:** Escribe `!g`, `!ddg`, `!yt`, `!gh` o `!w` directamente en el menu para buscar en Google, DuckDuckGo, YouTube, GitHub o Wikipedia.
+- **Importacion y exportacion estandar:** Importa directamente desde Brave, Chromium, Google Chrome, Firefox o desde cualquier archivo `.html` (Netscape Bookmark File) con `-i [archivo]`, y exporta con `-x`.
+- **Historial reciente:** Consulta y abre las ultimas 500 URLs visitadas en tus navegadores con `-H`.
+- **Sincronizacion Git opcional:** Enlaza un repositorio privado con `-s <url_repo>` una sola vez y el script sincronizara cambios en segundo plano automaticamente.
 
-### uninstallation
-sudo make uninstall
+## Instalacion rapida
 
-### How to use it
-There is no much to it, you can pass the `-a` parameter to add an entry, `-e` to edit the bookmark file directly, `-d` to delete a bookmark or `-h|--help` for show you this.
-You can throw comments into the `base` file (the file with the bookmark entries) beginning with the `#` symbol.
-After launching `dmenu`, you can press the `Tab` key to autocomplete the url and pass some extra words for the search.
-By defaut, if no bookmark matches any entry in the url file, It will launch google with the correspondent querry (this can be changed, of course).
-Once launched the menu, the selection can be cancelled pressing `esc`.
-You can bind this to a key to launch it without delay and it's posix friendly
+### Opcion 1: Usando `make`
+```sh
+make install
+```
+*(Por defecto instala en `~/.local/bin/webbookmarker` y crea el archivo de configuracion de ejemplo en `~/.config/webbookmarker/config` si no existe).*
 
-*due to the simplicity of the script, no man page will be written*
+### Opcion 2: Script instalador
+```sh
+chmod +x install.sh
+./install.sh
+```
 
-## Buy me a coffee
-<a href="https://www.paypal.me/60nza10"><img src="https://img.shields.io/badge/don-paypal-blue"></a> 
+## Uso
 
+| Comando | Accion |
+| :--- | :--- |
+| `webbookmarker` | Abre `dmenu` con tus marcadores o lanza una busqueda web |
+| `webbookmarker -a` | Anade un nuevo marcador interactivamente |
+| `webbookmarker -d` | Elimina marcadores con seleccion multiple en `fzf` |
+| `webbookmarker -e` | Abre `webbookmarks.tsv` en `$EDITOR` |
+| `webbookmarker -i` | Importa marcadores desde navegadores locales |
+| `webbookmarker -i file.html` | Importa marcadores desde un HTML estandar |
+| `webbookmarker -x [ruta]` | Exporta marcadores a formato HTML estandar |
+| `webbookmarker -H` | Busca en el historial reciente de tus navegadores |
+| `webbookmarker -s [url_repo]` | Inicializa o fuerza sincronizacion con Git |
+| `webbookmarker -b` | Crea una copia de seguridad con fecha y hora |
+
+## Dependencias
+
+- **Requeridas:** POSIX `sh`, `awk`, `dmenu` (o cualquier menu compatible con `-dmenu`).
+- **Opcionales:** `fzf` (para `-d`), `sqlite3` (para importar/historial de Firefox), `jq` (para importar de Chromium y codificacion URL rapida), `git` (para sincronizacion), `notify-send` (notificaciones de escritorio).
+
+## Licencia
+
+MIT
