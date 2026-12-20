@@ -1,0 +1,18 @@
+# Configuracion de Web Bookmarker (~/.config/webbookmarker/config)
+# Este archivo es cargado por el script (sintaxis POSIX sh).
+
+# Motor de busqueda por defecto cuando la consulta no coincide con ningun marcador
+default_se='https://www.google.com/search?q='
+# default_se='https://duckduckgo.com/?q='
+# default_se='https://www.startpage.com/do/dsearch?query='
+
+# Comando de menu lanzador (descomenta el que uses en tu sistema)
+dmenu_cmd='dmenu -i -sb #898818 -fn Mono'
+# dmenu_cmd='rofi -dmenu -i -p marcadores'
+# dmenu_cmd='wofi --dmenu -i'
+# dmenu_cmd='fuzzel --dmenu'
+
+# Navegador web (si se deja vacio, se auto-detecta)
+# browser='firefox'
+# browser='brave'
+# browser='chromium'

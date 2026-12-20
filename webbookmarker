@@ -1,0 +1,396 @@
+#!/bin/sh
+
+# Web Bookmarker & Search Launcher (POSIX sh + TSV + Optional Git Sync)
+
+# 1. Paths & Configuration
+cfgdir="${XDG_CONFIG_HOME:-$HOME/.config}/webbookmarker"
+datadir="${XDG_DATA_HOME:-$HOME/.local/share}/webbookmarker"
+urlfile="$datadir/webbookmarks.tsv"
+bakdir="$datadir/bak"
+
+# Default settings (can be overridden in $cfgdir/config)
+default_se='https://www.google.com/search?q='
+dmenu_cmd='dmenu -i -sb #898818 -fn Mono'
+browser="${BROWSER:-}"
+
+[ -f "$cfgdir/config" ] && . "$cfgdir/config"
+
+mkdir -p "$datadir"
+[ -f "$urlfile" ] || printf '# nombre\turl\n' > "$urlfile"
+
+# 2. Centralized Temporary Directory & Cleanup
+tmpdir=""
+_mktemp_dir() {
+    [ -z "$tmpdir" ] && {
+        tmpdir=$(mktemp -d) || exit 1
+        trap 'rm -rf "$tmpdir"' EXIT INT TERM
+    }
+}
+
+# 3. Core Helpers
+_notify() {
+    printf '%s\n' "$1"
+    command -v notify-send >/dev/null 2>&1 && notify-send "Web Bookmarker" "$1" 2>/dev/null
+}
+
+_detect_browser() {
+    [ -n "$browser" ] && return 0
+    for b in brave brave-browser firefox firefox-esr chromium google-chrome xdg-open; do
+        if command -v "$b" >/dev/null 2>&1; then
+            browser="$b"
+            return 0
+        fi
+    done
+    return 1
+}
+
+_open_url() {
+    [ -z "$1" ] && return
+    _detect_browser || { _notify "Error: No se encontro navegador."; exit 1; }
+    if command -v setsid >/dev/null 2>&1; then
+        setsid -f "$browser" "$1" >/dev/null 2>&1
+    else
+        nohup "$browser" "$1" >/dev/null 2>&1 &
+    fi
+}
+
+_urlencode() {
+    if command -v jq >/dev/null 2>&1; then
+        printf '%s' "$1" | jq -sRr @uri
+    else
+        printf '%s' "$1" | awk '
+        BEGIN { for (i = 0; i <= 255; i++) ord[sprintf("%c", i)] = i }
+        {
+            for (i = 1; i <= length($0); i++) {
+                c = substr($0, i, 1)
+                if (c ~ /[a-zA-Z0-9.~_-]/) printf "%s", c
+                else if (c == " ") printf "+"
+                else printf "%%%02X", ord[c]
+            }
+        }'
+    fi
+}
+
+# 4. Optional Git Sync (Zero-overhead background execution)
+_git_bg_push() {
+    [ -d "$datadir/.git" ] || return 0
+    command -v git >/dev/null 2>&1 || return 0
+    (
+        cd "$datadir" || exit 0
+        git add "${urlfile##*/}" >/dev/null 2>&1
+        git diff --cached --quiet || git commit -m "sync $(date +%Y-%m-%d_%H:%M:%S)" >/dev/null 2>&1
+        git pull --rebase --autostash >/dev/null 2>&1
+        git push >/dev/null 2>&1
+    ) &
+}
+
+_git_bg_pull() {
+    [ -d "$datadir/.git" ] || return 0
+    command -v git >/dev/null 2>&1 || return 0
+    (
+        cd "$datadir" || exit 0
+        git pull --rebase --autostash >/dev/null 2>&1
+    ) &
+}
+
+cmd_sync() {
+    command -v git >/dev/null 2>&1 || { printf 'Error: git requerido.\n' >&2; exit 1; }
+    cd "$datadir" || exit 1
+
+    if [ -n "${1:-}" ]; then
+        if [ ! -d ".git" ]; then
+            git init -b main >/dev/null 2>&1 || git init >/dev/null 2>&1
+            git config user.name >/dev/null 2>&1 || git config user.name "WebBookmarker"
+            git config user.email >/dev/null 2>&1 || git config user.email "sync@local"
+            printf 'bak/\n' > .gitignore
+            git add .gitignore "${urlfile##*/}"
+            git commit -m "init bookmarks" >/dev/null 2>&1
+        fi
+        if git remote get-url origin >/dev/null 2>&1; then
+            git remote set-url origin "$1"
+        else
+            git remote add origin "$1"
+        fi
+        branch=$(git symbolic-ref --short HEAD 2>/dev/null || printf 'main')
+        if git pull --rebase --autostash origin "$branch" >/dev/null 2>&1; then
+            git push -u origin "$branch" >/dev/null 2>&1 && _notify "Repositorio enlazado y sincronizado."
+        else
+            git push -u origin "$branch" >/dev/null 2>&1 && _notify "Repositorio inicializado y subido."
+        fi
+        return 0
+    fi
+
+    [ -d ".git" ] || { printf 'Git no configurado. Usa: %s -s <url-del-repo>\n' "${0##*/}" >&2; exit 1; }
+    git add "${urlfile##*/}" >/dev/null 2>&1
+    git diff --cached --quiet || git commit -m "sync $(date +%Y-%m-%d_%H:%M:%S)" >/dev/null 2>&1
+    if git pull --rebase --autostash >/dev/null 2>&1 && git push >/dev/null 2>&1; then
+        _notify "Marcadores sincronizados con Git."
+    else
+        _notify "Error al sincronizar (revisa conexion o conflictos)."
+        exit 1
+    fi
+}
+
+# 5. Actions
+help() {
+    cat <<EOF
+USO: ${0##*/} [OPCION]
+  (sin opciones)  Lanzador de marcadores y busqueda web (bangs: !g !ddg !yt !gh !w)
+  -a              Anadir marcador nuevo
+  -d              Eliminar entradas (multi-seleccion con fzf)
+  -e              Editar archivo de marcadores (TSV)
+  -i [archivo]    Importar desde navegadores locales o archivo HTML de marcadores
+  -x [archivo]    Exportar a HTML estandar (Netscape Bookmark File)
+  -H              Buscar en historial reciente
+  -s [url_repo]   Sincronizar con Git (pasar URL del repo privado la primera vez)
+  -b              Crear copia de seguridad
+  -h              Mostrar esta ayuda
+EOF
+}
+
+cmd_add() {
+    printf 'Nombre: ' && read -r nombre || exit 1
+    printf 'URL: ' && read -r url || exit 1
+    [ -z "$nombre" ] || [ -z "$url" ] && exit 1
+
+    tab=$(printf '\t')
+    while :; do
+        case "$nombre" in
+            *"$tab"*) nombre="${nombre%%"$tab"*} ${nombre#*"$tab"}" ;;
+            *) break ;;
+        esac
+    done
+
+    case "$url" in
+        http://*|https://*|file://*|about:*) ;;
+        *) url="https://$url" ;;
+    esac
+
+    printf '%s\t%s\n' "$nombre" "$url" >> "$urlfile"
+    _notify "Anadido: $nombre"
+    _git_bg_push
+}
+
+cmd_delete() {
+    command -v fzf >/dev/null 2>&1 || { printf 'Error: fzf requerido.\n' >&2; exit 1; }
+    _mktemp_dir
+
+    to_del=$(awk -F'\t' '
+        !/^[[:space:]]*(#|$)/ && NF >= 2 {
+            printf "%-55.55s | %s\n", $1, $NF
+        }' "$urlfile" \
+        | fzf --cycle --reverse --prompt='Eliminar (Tab=multi): ' -m) || exit 0
+    [ -z "$to_del" ] && exit 0
+
+    printf '%s\n' "$to_del" > "$tmpdir/del_list"
+    awk '
+        NR == FNR {
+            sub(/^.* \| /, "")
+            del[$0] = 1
+            next
+        }
+        /^[[:space:]]*(#|$)/ { print; next }
+        {
+            n = split($0, cols, "\t")
+            if (n >= 2 && !del[cols[n]]) print
+        }
+    ' "$tmpdir/del_list" "$urlfile" > "$tmpdir/clean" && mv -f "$tmpdir/clean" "$urlfile"
+
+    _notify "Marcador(es) eliminado(s)."
+    _git_bg_push
+}
+
+cmd_import() {
+    _mktemp_dir
+    raw_imp="$tmpdir/imported.tsv"
+    : > "$raw_imp"
+
+    if [ -n "${1:-}" ]; then
+        [ -f "$1" ] || { printf 'Error: Archivo no encontrado: %s\n' "$1" >&2; exit 1; }
+        awk '
+        BEGIN { IGNORECASE = 1 }
+        /<a[[:space:]>]/ {
+            line = $0
+            while (match(line, /<a[[:space:]][^>]*href=["\x27](https?:\/\/[^"\x27]+)["\x27][^>]*>([^<]*)<\/a>/)) {
+                chunk = substr(line, RSTART, RLENGTH)
+                url = chunk
+                sub(/^.*href=["\x27]/, "", url)
+                sub(/["\x27].*$/, "", url)
+                title = chunk
+                sub(/^[^>]*>/, "", title)
+                sub(/<\/a>.*$/, "", title)
+                gsub(/&amp;/, "\\&", title)
+                gsub(/&lt;/, "<", title)
+                gsub(/&gt;/, ">", title)
+                gsub(/&quot;/, "\"", title)
+                gsub(/&#39;|&apos;/, "\x27", title)
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", title)
+                if (title == "") title = url
+                printf "%s\t%s\n", title, url
+                line = substr(line, RSTART + RLENGTH)
+            }
+        }' "$1" >> "$raw_imp"
+    else
+        if command -v jq >/dev/null 2>&1; then
+            for f in \
+                "$HOME/.config/BraveSoftware/Brave-Browser/Default/Bookmarks" \
+                "$HOME/.config/chromium/Default/Bookmarks" \
+                "$HOME/.config/google-chrome/Default/Bookmarks"; do
+                [ -f "$f" ] && jq -r '.roots[] | recurse(.children?[]?) | select(.type? == "url") | "\(.name)\t\(.url)"' "$f" >> "$raw_imp" 2>/dev/null
+            done
+        fi
+
+        if command -v sqlite3 >/dev/null 2>&1; then
+            for db in \
+                "$HOME"/.mozilla/firefox/*.default*/places.sqlite \
+                "$HOME"/snap/firefox/common/.mozilla/firefox/*.default*/places.sqlite; do
+                if [ -f "$db" ]; then
+                    cp -f "$db" "$tmpdir/places.sqlite" 2>/dev/null
+                    sqlite3 -separator '	' "$tmpdir/places.sqlite" \
+                        "SELECT REPLACE(COALESCE(NULLIF(b.title, ''), p.url), char(9), ' '), p.url
+                         FROM moz_bookmarks b JOIN moz_places p ON b.fk = p.id
+                         WHERE b.type = 1 AND p.url LIKE 'http%';" >> "$raw_imp" 2>/dev/null
+                fi
+            done
+        fi
+    fi
+
+    [ ! -s "$raw_imp" ] && { _notify "No se encontraron marcadores para importar."; return; }
+
+    added=$(awk -F'\t' '
+        NR == FNR {
+            if ($0 !~ /^[[:space:]]*(#|$)/ && NF >= 2) seen[$NF] = 1
+            next
+        }
+        NF >= 2 {
+            n = $1; u = $NF
+            gsub(/\t/, " ", n)
+            if (u ~ /^https?:\/\// && !seen[u]++) {
+                printf "%s\t%s\n", n, u >> out
+                count++
+            }
+        }
+        END { print count + 0 }
+    ' out="$urlfile" "$urlfile" "$raw_imp")
+
+    _notify "Importados $added marcadores nuevos."
+    [ "$added" -gt 0 ] && _git_bg_push
+}
+
+cmd_export() {
+    out_html="${1:-$HOME/bookmarks_export_$(date +%Y%m%d_%H%M%S).html}"
+    awk -F'\t' '
+    BEGIN {
+        print "<!DOCTYPE NETSCAPE-Bookmark-file-1>"
+        print "<META HTTP-EQUIV=\"Content-Type\" CONTENT=\"text/html; charset=UTF-8\">"
+        print "<TITLE>Bookmarks</TITLE><H1>Bookmarks</H1><DL><p>"
+        print "    <DT><H3 PERSONAL_TOOLBAR_FOLDER=\"true\">Web Bookmarker</H3><DL><p>"
+    }
+    $0 !~ /^[[:space:]]*(#|$)/ && NF >= 2 {
+        n = $1; u = $NF
+        gsub(/&/, "\\&amp;", n); gsub(/</, "\\&lt;", n); gsub(/>/, "\\&gt;", n); gsub(/"/, "\\&quot;", n)
+        printf "        <DT><A HREF=\"%s\">%s</A>\n", u, n
+    }
+    END { print "    </DL><p>\n</DL><p>" }
+    ' "$urlfile" > "$out_html"
+
+    _notify "Exportado a: $out_html"
+}
+
+cmd_history() {
+    command -v sqlite3 >/dev/null 2>&1 || { printf 'Error: sqlite3 requerido.\n' >&2; exit 1; }
+    _mktemp_dir
+    raw_hist="$tmpdir/hist.tsv"
+    : > "$raw_hist"
+
+    for db in \
+        "$HOME"/.mozilla/firefox/*.default*/places.sqlite \
+        "$HOME"/snap/firefox/common/.mozilla/firefox/*.default*/places.sqlite; do
+        if [ -f "$db" ]; then
+            cp -f "$db" "$tmpdir/hist.sqlite" 2>/dev/null
+            sqlite3 -separator '	' "$tmpdir/hist.sqlite" \
+                "SELECT REPLACE(COALESCE(NULLIF(title, ''), url), char(9), ' '), url FROM moz_places
+                 WHERE url LIKE 'http%' ORDER BY last_visit_date DESC LIMIT 500;" >> "$raw_hist" 2>/dev/null
+        fi
+    done
+
+    for db in \
+        "$HOME/.config/BraveSoftware/Brave-Browser/Default/History" \
+        "$HOME/.config/chromium/Default/History" \
+        "$HOME/.config/google-chrome/Default/History"; do
+        if [ -f "$db" ]; then
+            cp -f "$db" "$tmpdir/hist.sqlite" 2>/dev/null
+            sqlite3 -separator '	' "$tmpdir/hist.sqlite" \
+                "SELECT REPLACE(COALESCE(NULLIF(title, ''), url), char(9), ' '), url FROM urls
+                 WHERE url LIKE 'http%' ORDER BY last_visit_time DESC LIMIT 500;" >> "$raw_hist" 2>/dev/null
+        fi
+    done
+
+    [ ! -s "$raw_hist" ] && { _notify "Sin historial disponible."; return; }
+
+    # shellcheck disable=SC2086
+    sel=$(awk -F'\t' '!seen[$NF]++ { printf "%-55.55s | %s\n", $1, $NF }' "$raw_hist" \
+        | $dmenu_cmd -l 25 -p 'historial: ') || return
+
+    _open_url "${sel##* | }"
+}
+
+cmd_launch() {
+    _git_bg_pull
+    # shellcheck disable=SC2086
+    sel=$(awk -F'\t' '
+        $0 !~ /^[[:space:]]*(#|$)/ && NF >= 2 {
+            printf "%-55.55s | %s\n", $1, $NF
+        }' "$urlfile" | $dmenu_cmd -l 20 -p 'marcadores: ') || exit 0
+
+    [ -z "$sel" ] && exit 0
+
+    case "$sel" in
+        *" | "*)
+            _open_url "${sel##* | }"
+            ;;
+        http://*|https://*)
+            _open_url "$sel"
+            ;;
+        "!g "*)
+            _open_url "https://www.google.com/search?q=$(_urlencode "${sel#\!g }")"
+            ;;
+        "!ddg "*)
+            _open_url "https://duckduckgo.com/?q=$(_urlencode "${sel#\!ddg }")"
+            ;;
+        "!yt "*)
+            _open_url "https://www.youtube.com/results?search_query=$(_urlencode "${sel#\!yt }")"
+            ;;
+        "!gh "*)
+            _open_url "https://github.com/search?q=$(_urlencode "${sel#\!gh }")"
+            ;;
+        "!w "*)
+            _open_url "https://es.wikipedia.org/w/index.php?search=$(_urlencode "${sel#\!w }")"
+            ;;
+        *)
+            _open_url "${default_se}$(_urlencode "$sel")"
+            ;;
+    esac
+}
+
+# 6. Entrypoint
+case "${1:-}" in
+    -a) cmd_add ;;
+    -d) cmd_delete ;;
+    -e)
+        "${EDITOR:-vi}" "$urlfile" 2>/dev/null || xdg-open "$urlfile"
+        _git_bg_push
+        ;;
+    -i) cmd_import "${2:-}" ;;
+    -x) cmd_export "${2:-}" ;;
+    -H) cmd_history ;;
+    -s) cmd_sync "${2:-}" ;;
+    -b)
+        mkdir -p "$bakdir"
+        dest="$bakdir/webbookmarks.$(date +%Y%m%d_%H%M%S).tsv"
+        cp -f "$urlfile" "$dest" && _notify "Backup: $dest"
+        ;;
+    -h|--help) help ;;
+    -*) printf 'Opcion desconocida: %s\n' "$1" >&2; help; exit 1 ;;
+    *)  cmd_launch ;;
+esac
